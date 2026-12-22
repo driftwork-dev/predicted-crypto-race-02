@@ -88,12 +88,24 @@ def http_json(url: str, method: str = "GET", body: dict[str, Any] | None = None,
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     req = Request(url, data=data, method=method, headers=headers)
-    try:
-        with urlopen(req, context=SSL_CTX, timeout=timeout) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except HTTPError as exc:
-        txt = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {exc.code} {url}: {txt[:300]}") from exc
+    last_err: Exception | None = None
+    for attempt in range(3):
+        try:
+            with urlopen(req, context=SSL_CTX, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except HTTPError as exc:
+            txt = exc.read().decode("utf-8", errors="replace")
+            if exc.code in (429, 502, 503, 504) and attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
+                last_err = RuntimeError(f"HTTP {exc.code} {url}: {txt[:300]}")
+                continue
+            raise RuntimeError(f"HTTP {exc.code} {url}: {txt[:300]}") from exc
+        except Exception as exc:
+            last_err = exc
+            if attempt < 2:
+                time.sleep(1.0 * (attempt + 1))
+                continue
+    raise RuntimeError(f"Request failed {url}: {last_err}")
 
 
 def fetch_kraken_quotes() -> dict[str, dict[str, float]]:
@@ -123,6 +135,18 @@ def fetch_coinbase_mid(cb_sym: str) -> float | None:
         return None
     return None
 
+
+
+
+def projected_mppm_gamma10(start_equity: float, equity: float, days_per_year: float = 365.0) -> float:
+    """Compute annualized single-split MPPM(gamma=10) matching make.fun scorer."""
+    if start_equity <= 0 or equity <= 0:
+        return -100.0
+    r = equity / start_equity - 1.0
+    if 1.0 + r <= 0.0:
+        return -100.0
+    g = (1.0 + r) ** -9.0
+    return (days_per_year / -9.0) * math.log(g)
 
 def ema(xs: list[float], span: int) -> float:
     if not xs:
@@ -295,7 +319,8 @@ def step(api_key: str, commit8: str, handle: str | None, st: dict[str, Any], sta
         save_state(state_path, st)
         return
 
-    log(f"tick seq={st['seq']} eq={equity:.2f} pnl={pnl:+.2f} peak={peak_pnl:+.2f} fees={fees:.2f} cash={cash:.2f} pos={list(positions.keys())} locked={st.get('locked_out')}")
+    mppm = projected_mppm_gamma10(start_eq, equity)
+    log(f"tick seq={st['seq']} eq={equity:.2f} pnl={pnl:+.2f} peak={peak_pnl:+.2f} mppm10={mppm:+.4f} fees={fees:.2f} cash={cash:.2f} pos={list(positions.keys())} locked={st.get('locked_out')}")
     if st.get("locked_out"):
         save_state(state_path, st)
         return
