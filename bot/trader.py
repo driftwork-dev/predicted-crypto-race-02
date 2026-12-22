@@ -187,7 +187,7 @@ def compute_score(hist: list[float], spread_bps: float, cb_mid: float | None) ->
     # Reject vertical spikes (avoid buying tops); reward steady upward drift + cross-venue support
     if ret_short > 0.012:
         return 0.0, vol
-    if trend > 0.0005 and ret_med > 0.0008 and cv_edge >= -0.0008:
+    if trend > 0.0012 and ret_med > 0.0022 and cv_edge >= -0.0005:
         strength = (trend * 1.4 + ret_med * 0.8 + max(0.0, cv_edge) * 1.8) / max(0.0008, vol)
         return strength, vol
     return 0.0, vol
@@ -306,7 +306,9 @@ def step(api_key: str, commit8: str, handle: str | None, st: dict[str, Any], sta
 
     # Profit-lock & hard-stop ratchet tuned for MPPM(gamma=10)
     stop_reason = None
-    if peak_pnl >= 350.0 and pnl <= peak_pnl * 0.80:
+    if pnl >= 260.0 and int(st.get("seq", 0)) >= 10:
+        stop_reason = f"target-profit-lock pnl={pnl:.2f} seq={st.get('seq', 0)}"
+    elif peak_pnl >= 350.0 and pnl <= peak_pnl * 0.80:
         stop_reason = f"profit-lock-high pnl={pnl:.2f} peak={peak_pnl:.2f}"
     elif peak_pnl >= 180.0 and pnl <= peak_pnl * 0.72:
         stop_reason = f"profit-lock-mid pnl={pnl:.2f} peak={peak_pnl:.2f}"
@@ -340,20 +342,20 @@ def step(api_key: str, commit8: str, handle: str | None, st: dict[str, Any], sta
         age = now - float(meta.get("ts") or now)
 
         sell_reason = None
-        if ret <= -0.0065:
+        if ret <= -0.0085:
             sell_reason = f"stop_loss ret={ret*100:.2f}%"
-        elif ret >= 0.0110:
+        elif ret >= 0.0165:
             sell_reason = f"take_profit ret={ret*100:.2f}%"
-        elif ret >= 0.0030 and dd_from_high <= -0.0022:
+        elif ret >= 0.0085 and dd_from_high <= -0.0028:
             sell_reason = f"trailing_stop ret={ret*100:.2f}% dd={dd_from_high*100:.2f}%"
-        elif age >= 2700 and ret <= 0.0002:
+        elif age >= 5400 and ret <= -0.0010:
             sell_reason = f"time_exit age={age:.0f}s ret={ret*100:.2f}%"
 
         if sell_reason:
             qty_str = f"{pos['qty']:.8f}".rstrip("0").rstrip(".")
             place_order(api_key, commit8, st, state_path, {"symbol": sym, "side": "sell", "qty": qty_str})
             st["entries"].pop(sym, None)
-            st["cooldown_until"][sym] = now + 300.0
+            st["cooldown_until"][sym] = now + 600.0
             positions.pop(sym, None)
             log(f"EXIT {sym}: {sell_reason}")
 
@@ -364,10 +366,11 @@ def step(api_key: str, commit8: str, handle: str | None, st: dict[str, Any], sta
     warmup_len = min((len(st["history"].get(sym, [])) for sym, _, _ in UNIVERSE[:3]), default=0)
 
     # Check if we still need activity trades early (with >=20% tagged margin)
-    if st["seq"] < 6 and warmup_len >= 2 and "BTC-USD" not in positions and cash > 5000.0:
+    if int(st.get("seq", 0)) < 12 and warmup_len >= 2 and len(positions) == 0 and cash > 5000.0 and st.get("probe_done") is not True:
         # Small low-risk $1,500 BTC-USD position to empirically confirm fills/fees/tagging early
         place_order(api_key, commit8, st, state_path, {"symbol": "BTC-USD", "side": "buy", "notional": "1500.00"})
         st["entries"]["BTC-USD"] = {"entry_px": quotes["BTC-USD"]["mid"], "high_px": quotes["BTC-USD"]["mid"], "ts": now}
+        st["probe_done"] = True
         save_state(state_path, st)
         return
 
@@ -387,7 +390,7 @@ def step(api_key: str, commit8: str, handle: str | None, st: dict[str, Any], sta
                 continue
             cb_mid = fetch_coinbase_mid(cb_sym)
             score, vol = compute_score(hist, q["spread_bps"], cb_mid)
-            if score >= 0.85:
+            if score >= 1.25:
                 candidates.append((score, sym, q["mid"], vol))
         candidates.sort(reverse=True)
         for score, sym, mid, vol in candidates:
