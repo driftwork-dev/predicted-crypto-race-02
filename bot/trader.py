@@ -436,3 +436,29 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def install_signal_handlers(state_ref: dict[str, Any]) -> None:
+    """Install SIGINT/SIGTERM handlers for clean shutdown without losing state."""
+    import signal
+
+    def _stop(signum: int, _frame: Any) -> None:
+        log(f"Received signal {signum}; stopping cleanly after current cycle")
+        state_ref["stop_requested"] = True
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+
+def should_stop(state_ref: dict[str, Any]) -> bool:
+    """Return True when graceful shutdown has been requested."""
+    return bool(state_ref.get("stop_requested", False))
+
+
+def self_test_mppm() -> dict[str, float]:
+    """Quick deterministic sanity check for MPPM(gamma=10) projection math."""
+    return {
+        "flat": round(projected_mppm_gamma10(100000.0, 100000.0), 6),
+        "plus_15bps": round(projected_mppm_gamma10(100000.0, 100150.0), 6),
+        "minus_15bps": round(projected_mppm_gamma10(100000.0, 99850.0), 6),
+    }
